@@ -1,12 +1,19 @@
+
 package com.jobtrack.service;
 
 import com.jobtrack.dto.application.JobApplicationRequest;
 import com.jobtrack.dto.application.JobApplicationResponse;
+import com.jobtrack.dto.history.StatusHistoryResponse;
 import com.jobtrack.entity.Company;
 import com.jobtrack.entity.JobApplication;
+import com.jobtrack.entity.StatusHistory;
+import com.jobtrack.entity.User;
+import com.jobtrack.enums.ApplicationStatus;
 import com.jobtrack.exception.ResourceNotFoundException;
 import com.jobtrack.mapper.JobApplicationMapper;
 import com.jobtrack.repository.JobApplicationRepository;
+import com.jobtrack.repository.StatusHistoryRepository;
+import com.jobtrack.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,120 +23,131 @@ import java.util.List;
 @Transactional
 public class JobApplicationService {
 
-    private final JobApplicationRepository jobApplicationRepository;
+    private final JobApplicationRepository applicationRepository;
+    private final StatusHistoryRepository historyRepository;
+    private final UserRepository userRepository;
     private final CompanyService companyService;
-    private final JobApplicationMapper jobApplicationMapper;
+    private final JobApplicationMapper mapper;
 
     public JobApplicationService(
-            JobApplicationRepository jobApplicationRepository,
+            JobApplicationRepository applicationRepository,
+            StatusHistoryRepository historyRepository,
+            UserRepository userRepository,
             CompanyService companyService,
-            JobApplicationMapper jobApplicationMapper
+            JobApplicationMapper mapper
     ) {
-        this.jobApplicationRepository = jobApplicationRepository;
+        this.applicationRepository = applicationRepository;
+        this.historyRepository = historyRepository;
+        this.userRepository = userRepository;
         this.companyService = companyService;
-        this.jobApplicationMapper = jobApplicationMapper;
+        this.mapper = mapper;
     }
 
-    public JobApplicationResponse create(JobApplicationRequest request) {
-
+    public JobApplicationResponse create(JobApplicationRequest request, Long userId) {
         validateSalary(request);
 
-        Company company =
-                companyService.findEntityById(request.getCompanyId());
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        Company company = companyService.findEntityById(request.getCompanyId());
 
-        JobApplication application =
-                jobApplicationMapper.toEntity(request, company);
+        JobApplication application = mapper.toEntity(request, company);
+        application.setUser(user);
+        if (application.getStatus() == null) application.setStatus(ApplicationStatus.SAVED);
 
-        JobApplication savedApplication =
-                jobApplicationRepository.save(application);
+        JobApplication saved = applicationRepository.save(application);
+        saveHistory(saved, null, saved.getStatus());
 
-        return jobApplicationMapper.toResponse(savedApplication);
+        return mapper.toResponse(saved);
     }
 
     @Transactional(readOnly = true)
-    public List<JobApplicationResponse> getAll() {
-
-        return jobApplicationRepository
-                .findAllByOrderByCreatedAtDesc()
-                .stream()
-                .map(jobApplicationMapper::toResponse)
-                .toList();
+    public List<JobApplicationResponse> getAll(Long userId) {
+        return applicationRepository.findAllByUserIdOrderByCreatedAtDesc(userId)
+                .stream().map(mapper::toResponse).toList();
     }
 
     @Transactional(readOnly = true)
-    public JobApplicationResponse getById(Long id) {
-
-        JobApplication application = findEntityById(id);
-
-        return jobApplicationMapper.toResponse(application);
+    public JobApplicationResponse getById(Long id, Long userId) {
+        return mapper.toResponse(findOwned(id, userId));
     }
 
     @Transactional(readOnly = true)
-    public List<JobApplicationResponse> getByCompany(Long companyId) {
-
-        // Перевіряємо, чи компанія взагалі існує
+    public List<JobApplicationResponse> getByCompany(Long companyId, Long userId) {
         companyService.findEntityById(companyId);
-
-        return jobApplicationRepository
-                .findByCompanyId(companyId)
-                .stream()
-                .map(jobApplicationMapper::toResponse)
-                .toList();
+        return applicationRepository.findByCompanyIdAndUserId(companyId, userId)
+                .stream().map(mapper::toResponse).toList();
     }
 
-    public JobApplicationResponse update(
-            Long id,
-            JobApplicationRequest request
-    ) {
-
+    public JobApplicationResponse update(Long id, JobApplicationRequest request, Long userId) {
         validateSalary(request);
 
-        JobApplication application = findEntityById(id);
+        JobApplication application = findOwned(id, userId);
+        Company company = companyService.findEntityById(request.getCompanyId());
+        ApplicationStatus oldStatus = application.getStatus();
 
-        Company company =
-                companyService.findEntityById(request.getCompanyId());
+        mapper.updateEntity(application, request, company);
+        JobApplication updated = applicationRepository.save(application);
 
-        jobApplicationMapper.updateEntity(
-                application,
-                request,
-                company
-        );
+        if (oldStatus != updated.getStatus()) {
+            saveHistory(updated, oldStatus, updated.getStatus());
+        }
 
-        JobApplication updatedApplication =
-                jobApplicationRepository.save(application);
-
-        return jobApplicationMapper.toResponse(updatedApplication);
+        return mapper.toResponse(updated);
     }
 
-    public void delete(Long id) {
+    public JobApplicationResponse changeStatus(Long id, ApplicationStatus status, Long userId) {
+        if (status == null) throw new IllegalArgumentException("Status is required");
 
-        JobApplication application = findEntityById(id);
+        JobApplication application = findOwned(id, userId);
+        ApplicationStatus oldStatus = application.getStatus();
 
-        jobApplicationRepository.delete(application);
+        if (oldStatus != status) {
+            application.setStatus(status);
+            saveHistory(application, oldStatus, status);
+        }
+
+        return mapper.toResponse(application);
     }
 
     @Transactional(readOnly = true)
-    public JobApplication findEntityById(Long id) {
+    public List<StatusHistoryResponse> getHistory(Long id, Long userId) {
+        findOwned(id, userId);
 
-        return jobApplicationRepository
-                .findById(id)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException(
-                                "Job application with id "
-                                        + id
-                                        + " not found"
-                        )
-                );
+        return historyRepository.findByApplication_IdOrderByChangedAtAscIdAsc(id)
+                .stream()
+                .map(h -> new StatusHistoryResponse(
+                        h.getId(), h.getOldStatus(), h.getNewStatus(), h.getChangedAt()
+                ))
+                .toList();
+    }
+
+    public void delete(Long id, Long userId) {
+        JobApplication application = findOwned(id, userId);
+
+        List<StatusHistory> history =
+                historyRepository.findByApplication_IdOrderByChangedAtAscIdAsc(id);
+
+        if (!history.isEmpty()) historyRepository.deleteAllInBatch(history);
+        applicationRepository.delete(application);
+    }
+
+    private void saveHistory(JobApplication application, ApplicationStatus oldStatus,
+                             ApplicationStatus newStatus) {
+        StatusHistory history = new StatusHistory();
+        history.setApplication(application);
+        history.setOldStatus(oldStatus);
+        history.setNewStatus(newStatus);
+        historyRepository.save(history);
+    }
+
+    private JobApplication findOwned(Long id, Long userId) {
+        return applicationRepository.findByIdAndUserId(id, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Job application not found"));
     }
 
     private void validateSalary(JobApplicationRequest request) {
-
-        if (
-                request.getSalaryMin() != null
-                        && request.getSalaryMax() != null
-                        && request.getSalaryMin()
-                        .compareTo(request.getSalaryMax()) > 0
-        ) {
+        if (request.getSalaryMin() != null && request.getSalaryMax() != null &&
+                request.getSalaryMin().compareTo(request.getSalaryMax()) > 0) {
             throw new IllegalArgumentException(
                     "Minimum salary cannot be greater than maximum salary"
             );

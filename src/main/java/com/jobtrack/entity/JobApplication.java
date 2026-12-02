@@ -73,6 +73,12 @@ public class JobApplication {
     @Column(nullable = false)
     private LocalDateTime updatedAt;
 
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "user_id")
+    private User user;
+
+
     @PrePersist
     public void prePersist() {
 

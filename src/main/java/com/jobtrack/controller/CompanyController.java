@@ -1,4 +1,5 @@
 package com.jobtrack.controller;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 
 import com.jobtrack.dto.company.CompanyRequest;
 import com.jobtrack.dto.company.CompanyResponse;
@@ -12,6 +13,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/companies")
+@SecurityRequirement(name = "bearerAuth")
 public class CompanyController {
 
     private final CompanyService companyService;

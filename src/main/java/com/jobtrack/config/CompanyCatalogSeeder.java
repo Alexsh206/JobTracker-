@@ -1,6 +1,6 @@
 
 package com.jobtrack.config;
-
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobtrack.entity.Company;
@@ -11,6 +11,11 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+@ConditionalOnProperty(
+        name = "app.seed.enabled",
+        havingValue = "true",
+        matchIfMissing = true
+)
 @Component
 public class CompanyCatalogSeeder implements ApplicationRunner {
 
